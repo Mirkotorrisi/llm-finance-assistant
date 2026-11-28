@@ -34,7 +34,9 @@ SERVICE_TTL_SECONDS = 300
 TOKEN_KINDS = frozenset({"session", "pat", "service"})
 CHECK_TTL_SECONDS = 300
 # routes a browser or a bank reaches before (or without) a token: health, docs and the bank's redirect back
-PUBLIC_PATHS = frozenset({"/health", "/", "/docs", "/openapi.json", "/redoc", "/banking/callback", "/banking/status"})
+PUBLIC_PATHS = frozenset(
+    {"/health", "/", "/docs", "/openapi.json", "/redoc", "/agent/info", "/banking/callback", "/banking/status"}
+)
 
 
 def auth_mode() -> str:

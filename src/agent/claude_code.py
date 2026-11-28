@@ -73,6 +73,9 @@ class ClaudeConfig:
     idle_ttl: float = field(default_factory=lambda: float(os.getenv("FINANCE_SESSION_IDLE_TTL", "900")))
     max_sessions: int = field(default_factory=lambda: int(os.getenv("FINANCE_MAX_SESSIONS", "4")))  # live processes
     session_ttl: float = field(default_factory=lambda: float(os.getenv("FINANCE_SESSION_TTL", "21600")))
+    # auth mode on: life of the service token the tools use; a process whose token is about to expire is restarted
+    # (``--resume`` keeps the conversation) and gets a fresh one
+    token_ttl: float = field(default_factory=lambda: float(os.getenv("FINANCE_CLAUDE_TOKEN_TTL", "3600")))
 
     def resolve_mcp_command(self) -> list[str]:
         if self.mcp_command:
@@ -256,6 +259,7 @@ class ClaudeSession:
         self.last_used = time.monotonic()
         self._stderr_task: asyncio.Task | None = None
         self._mcp_status: str | None = None
+        self.token_expires_at: float | None = None  # monotonic; None when auth is off
 
     def _write_mcp_config(self) -> Path:
         self.cfg.home.mkdir(parents=True, exist_ok=True)
@@ -307,10 +311,27 @@ class ClaudeSession:
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             cwd=str(self.cfg.home),
-            env=child_env(),  # the user's login, not the deployment's API keys
+            env=self._process_env(),
             limit=2**24,
         )
         self._stderr_task = asyncio.create_task(self._drain_stderr(self.proc))
+
+    def _process_env(self) -> dict[str, str]:
+        """The environment of the ``claude`` process: the user's login, not the deployment's API keys, plus (auth mode
+        on) a service token for this user in ``FINANCE_AUTH_TOKEN``, which the finance-mcp child inherits and sends
+        the API. It never reaches the disk (the MCP config file holds no secret)."""
+        from src.auth import auth_mode, service_token
+
+        if auth_mode() == "off":
+            self.token_expires_at = None
+            return child_env()
+        token = service_token(self.user_id, ttl=self.cfg.token_ttl)
+        self.token_expires_at = time.monotonic() + self.cfg.token_ttl
+        return child_env(FINANCE_AUTH_TOKEN=token)
+
+    def _token_stale(self) -> bool:
+        """True when the running process's token would not last the next turn."""
+        return self.token_expires_at is not None and self.token_expires_at - time.monotonic() < self.cfg.turn_timeout
 
     @staticmethod
     async def _drain_stderr(proc: asyncio.subprocess.Process) -> None:
@@ -338,6 +359,8 @@ class ClaudeSession:
     async def turn(self, message: str) -> AsyncIterator[Event]:
         async with self.lock:
             self.last_used = time.monotonic()
+            if self.alive and self._token_stale():
+                await self.kill()  # restarted below with --resume and a fresh token
             await self.start()
             assert self.proc and self.proc.stdin and self.proc.stdout
             parser = TurnParser(

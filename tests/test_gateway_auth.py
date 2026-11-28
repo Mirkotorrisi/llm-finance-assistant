@@ -98,8 +98,8 @@ def on(monkeypatch):
 def test_a_request_without_a_token_is_refused_but_health_is_public(gateway, on):
     client, _, backend = gateway
     assert chat(client).status_code == 401
-    assert client.get("/agent/info").status_code == 401
     assert client.get("/health").status_code == 200
+    assert client.get("/agent/info").status_code == 200  # backend name only: `finance status` reads it without a token
     assert client.get("/banking/callback", follow_redirects=False).status_code == 302  # the bank's redirect back
     assert backend.users == []
 

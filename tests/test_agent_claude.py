@@ -5,6 +5,7 @@ import json
 import stat
 import sys
 import textwrap
+import time
 from pathlib import Path
 
 import pytest
@@ -27,6 +28,8 @@ FAKE_CLAUDE = textwrap.dedent(
 
     with open(os.environ["FAKE_ARGV_LOG"], "a") as f:
         f.write(json.dumps(sys.argv[1:]) + "\\n")
+    with open(os.environ["FAKE_ARGV_LOG"] + ".env", "a") as f:
+        f.write(json.dumps(os.environ.get("FINANCE_AUTH_TOKEN")) + "\\n")
 
     def emit(obj):
         print(json.dumps(obj), flush=True)
@@ -484,3 +487,59 @@ def test_the_process_cap_refuses_a_new_session_when_every_other_is_busy(fake_cfg
     assert [e["type"] for e in events] == ["error"] and "busy" in events[0]["message"]
     assert backend.info()["live_processes"] == 1
     run(backend.aclose())
+
+
+def _tokens_seen(fake_cfg):
+    import os
+
+    path = Path(os.environ["FAKE_ARGV_LOG"] + ".env")
+    return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+
+def test_auth_off_gives_the_tools_no_token(fake_cfg, monkeypatch):
+    monkeypatch.setenv("FINANCE_AUTH_MODE", "off")
+    backend = ClaudeCodeBackend(fake_cfg)
+    run(collect(backend))
+    assert _tokens_seen(fake_cfg) == [None]
+    assert backend._sessions["s1"].token_expires_at is None
+
+
+def test_auth_on_hands_the_tools_a_service_token_for_the_user(fake_cfg, monkeypatch):
+    import jwt
+
+    monkeypatch.setenv("FINANCE_AUTH_MODE", "on")
+    monkeypatch.setenv("FINANCE_AUTH_SECRET", "s" * 40)
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-must-not-leak")
+    backend = ClaudeCodeBackend(fake_cfg)
+    run(collect(backend, user="alice"))
+    (token,) = _tokens_seen(fake_cfg)
+    claims = jwt.decode(token, "s" * 40, algorithms=["HS256"])
+    assert claims["sub"] == "alice" and claims["kind"] == "service"
+    assert claims["exp"] - claims["iat"] == int(fake_cfg.token_ttl)
+    # the MCP config on disk holds no secret
+    session = backend._sessions["s1"]
+    assert "FINANCE_AUTH_TOKEN" not in json.dumps(json.loads(session._write_mcp_config().read_text()))
+
+
+def test_a_process_whose_token_is_about_to_expire_is_restarted_with_resume(fake_cfg, monkeypatch):
+    monkeypatch.setenv("FINANCE_AUTH_MODE", "on")
+    monkeypatch.setenv("FINANCE_AUTH_SECRET", "s" * 40)
+    backend = ClaudeCodeBackend(fake_cfg)
+
+    async def scenario():
+        await collect(backend)
+        session = backend._sessions["s1"]
+        first = session.proc
+        await collect(backend)
+        assert session.proc is first  # token still good: same process
+        session.token_expires_at = time.monotonic() + fake_cfg.turn_timeout / 2  # would not last a turn
+        events = await collect(backend)
+        assert session.proc is not first and session.alive
+        assert events[-1]["type"] == "done" and events[-1]["text"] == "Turno 1 ok"  # fresh process: its turn 1
+        assert session.token_expires_at > time.monotonic() + fake_cfg.turn_timeout
+        await backend._stop(session)
+
+    run(scenario())
+    assert len(_tokens_seen(fake_cfg)) == 2 and len(set(_tokens_seen(fake_cfg))) == 2
+    argv = [json.loads(line) for line in Path(__import__("os").environ["FAKE_ARGV_LOG"]).read_text().splitlines()]
+    assert "--session-id" in argv[0] and "--resume" in argv[1]
