@@ -30,8 +30,8 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     --mount=type=bind,source=llm-finance-assistant/pyproject.toml,target=pyproject.toml \
     uv sync --frozen --no-install-project --no-dev
 
-# The agent's system prompt
-COPY plugin/skills/finance-assistant /app/plugin/skills/finance-assistant
+# The agent's system prompt (finance-assistant), the advisor skill appended to it and the references its tools read
+COPY plugin/skills /app/plugin/skills
 
 # Copy the rest of the application
 COPY llm-finance-assistant/ .
@@ -46,6 +46,6 @@ EXPOSE 8000
 # Set environment variables for production
 ENV PATH="/app/llm-finance-assistant/.venv/bin:$PATH"
 
-# Run the agent using uvicorn
+# Run the agent using uvicorn; PaaS providers assign the port in $PORT
 # app:app refers to the 'app' variable in the 'app.py' module
-CMD ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8000"]
+CMD ["sh", "-c", "exec uvicorn app:app --host 0.0.0.0 --port ${PORT:-8000}"]

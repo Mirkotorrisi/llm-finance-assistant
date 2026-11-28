@@ -27,6 +27,7 @@ from src.agent.confirm import confirm_writes_enabled, pending_actions
 from src.agent.base import (
     AgentBackend,
     Event,
+    current_auth_token,
     done,
     error,
     status,
@@ -139,7 +140,10 @@ class OpenAIToolsBackend(AgentBackend):
         async with conv.lock:
             checkpoint = len(conv.messages)
             conv.messages.append({"role": "user", "content": message})
-            api = ApiClient(base_url=self.cfg.api_url, default_user_id=user_id, workspace_id=workspace_id)
+            api = ApiClient(
+                base_url=self.cfg.api_url, default_user_id=user_id, workspace_id=workspace_id,
+                auth_token=current_auth_token.get(),
+            )
             try:
                 async for event in self._loop(conv, api, session_id):
                     yield event

@@ -23,6 +23,7 @@ def pytest_pyfunc_call(pyfuncitem):
 def no_real_llm(monkeypatch, tmp_path):
     monkeypatch.setenv("FINANCE_CLAUDE_BIN", "/nonexistent/claude-for-tests")
     monkeypatch.setenv("OPENAI_API_KEY", "")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "")
     monkeypatch.delenv("FINANCE_LLM_PROVIDER", raising=False)
     monkeypatch.delenv("FINANCE_BACKEND", raising=False)
     # the chat route records turns in the API's chat history: never into the developer's real database

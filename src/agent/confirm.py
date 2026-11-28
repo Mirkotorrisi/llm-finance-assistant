@@ -93,7 +93,12 @@ pending_actions = PendingActions()
 
 async def execute(item: PendingAction, api_url: str) -> Any:
     """Run the confirmed tool as the user the agent was acting for."""
-    api = ApiClient(base_url=api_url, default_user_id=item.user_id, workspace_id=item.workspace_id)
+    from src.auth import background_token
+
+    api = ApiClient(
+        base_url=api_url, default_user_id=item.user_id, workspace_id=item.workspace_id,
+        auth_token=background_token(item.user_id),
+    )
     try:
         return await call_tool(api, item.tool, item.args, confirm=False)
     finally:

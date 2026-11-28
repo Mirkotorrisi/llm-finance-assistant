@@ -224,6 +224,7 @@ def test_system_prompt_falls_back_when_skill_missing(tmp_path):
 def test_factory_selects_backend(monkeypatch):
     assert create_backend("claude").name == "claude"
     assert create_backend("openai").name == "openai"
+    assert create_backend("anthropic").name == "anthropic"
     monkeypatch.setenv("FINANCE_BACKEND", "openai")
     assert create_backend().name == "openai"
     with pytest.raises(ValueError, match="Unknown FINANCE_BACKEND"):

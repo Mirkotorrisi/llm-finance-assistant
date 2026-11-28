@@ -6,10 +6,11 @@ from uuid import uuid4
 
 from typing import Optional
 
-from fastapi import APIRouter, BackgroundTasks, File, Header, HTTPException, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Header, HTTPException, UploadFile
 
 from src.services.amazon_order_parser import AmazonCsvError, AmazonOrderParser
 from src.services.file_processor import FileProcessor, FileValidationError
+from src.auth import Identity, current_identity, effective_user_id
 from src.api_client import get_api_client, request_context
 from src.llm import get_llm_client
 from src.llm.classify import leaf_categories
@@ -139,6 +140,7 @@ async def upload_amazon_orders(
     file: UploadFile = File(...),
     x_workspace_id: Optional[int] = Header(default=None),
     x_user_id: Optional[str] = Header(default=None),
+    identity: Identity = Depends(current_identity),
 ) -> Dict[str, str]:
     """Upload an Amazon 'Order History' CSV export.
 
@@ -146,6 +148,7 @@ async def upload_amazon_orders(
     re-categorizes them via LLM based on the products actually purchased.
     Returns a job_id for polling via GET /amazon/jobs/{job_id}.
     """
+    x_user_id = effective_user_id(identity, x_user_id)
     file_content = await read_upload(file)
     logger.info(f"Received Amazon order history upload: {file.filename}, size: {len(file_content)} bytes")
 

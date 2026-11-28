@@ -8,9 +8,10 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import parse_qs, quote, urlparse
 
-from fastapi import APIRouter, Header, HTTPException, Request
+from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field
+from src.auth import Identity, current_identity, effective_user_id
 from src.api_client import get_api_client, request_context
 from src.banking.config import BankingConfig
 from src.banking.enable_banking import EnableBankingClient, EnableBankingError
@@ -132,8 +133,10 @@ async def connect(
     body: ConnectRequest,
     x_workspace_id: int | None = Header(default=None),
     x_user_id: str | None = Header(default=None),
+    identity: Identity = Depends(current_identity),
 ) -> dict[str, Any]:
     """Start the consent: returns the bank's authorization URL to open in the browser."""
+    x_user_id = effective_user_id(identity, x_user_id)
     cfg = config()
     client = new_client(cfg)
     state = uuid.uuid4().hex
@@ -232,8 +235,10 @@ async def sync_now(
     request: Request,
     x_workspace_id: int | None = Header(default=None),
     x_user_id: str | None = Header(default=None),
+    identity: Identity = Depends(current_identity),
 ) -> dict[str, Any]:
     """Sync the current project's connections (or one) now. Runs with the user present."""
+    x_user_id = effective_user_id(identity, x_user_id)
     if not config().configured():
         raise HTTPException(status_code=503, detail="Bank connections are not configured")
     async with scheduler().lock:
@@ -243,8 +248,14 @@ async def sync_now(
 
 
 @router.delete("/connections/{connection_id}")
-async def forget(connection_id: int, x_workspace_id: int | None = Header(default=None), x_user_id: str | None = Header(default=None)) -> dict[str, Any]:
+async def forget(
+    connection_id: int,
+    x_workspace_id: int | None = Header(default=None),
+    x_user_id: str | None = Header(default=None),
+    identity: Identity = Depends(current_identity),
+) -> dict[str, Any]:
     """Revoke the consent at the bank (best effort), delete the secret and the API record."""
+    x_user_id = effective_user_id(identity, x_user_id)
     with request_context(x_workspace_id, x_user_id):
         api = await get_api_client()
         connections = await api.request("GET", "/api/bank-connections")

@@ -1,4 +1,4 @@
-"""Backend selection, driven by ``FINANCE_BACKEND`` (claude | openai)."""
+"""Backend selection, driven by ``FINANCE_BACKEND`` (claude | anthropic | openai)."""
 
 from __future__ import annotations
 
@@ -16,11 +16,15 @@ def create_backend(name: str | None = None) -> AgentBackend:
         from src.agent.claude_code import ClaudeCodeBackend
 
         return ClaudeCodeBackend()
+    if name == "anthropic":
+        from src.agent.anthropic_tools import AnthropicBackend
+
+        return AnthropicBackend()
     if name == "openai":
         from src.agent.openai_tools import OpenAIToolsBackend
 
         return OpenAIToolsBackend()
-    raise ValueError(f"Unknown FINANCE_BACKEND {name!r}. Use 'claude' or 'openai'.")
+    raise ValueError(f"Unknown FINANCE_BACKEND {name!r}. Use 'claude', 'anthropic' or 'openai'.")
 
 
 def get_backend() -> AgentBackend:

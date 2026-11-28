@@ -41,9 +41,14 @@ class ChatHistoryStore:
 
     @staticmethod
     def _headers(user_id: str, workspace_id: Optional[int]) -> dict[str, str]:
+        from src.auth import background_token
+
         headers = {"X-User-Id": user_id}
         if workspace_id is not None:
             headers["X-Workspace-Id"] = str(workspace_id)
+        token = background_token(user_id)  # None with the API's auth off
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
         return headers
 
     def _unavailable(self, exc: Exception) -> None:

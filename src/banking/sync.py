@@ -114,7 +114,8 @@ class BankSync:
     async def sync_due(self, max_age_hours: float | None = None) -> list[SyncReport]:
         """Every connection (any workspace) not synced within ``max_age_hours``."""
         hours = max_age_hours if max_age_hours is not None else self.cfg.sync_interval_hours
-        due = await self.api.request("GET", "/api/bank-connections/due", params={"max_age_hours": hours})
+        with request_context(None, None):  # a service token without a user: the API lists every workspace's connections
+            due = await self.api.request("GET", "/api/bank-connections/due", params={"max_age_hours": hours})
         reports: list[SyncReport] = []
         for item in due:
             reports.extend(await self.sync_workspace(item["workspace_id"], None, item["connection_id"]))

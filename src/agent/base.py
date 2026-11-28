@@ -17,9 +17,15 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator
+from contextvars import ContextVar
 from typing import Any
 
 Event = dict[str, Any]
+
+# The caller's API credential for the current turn (a JWT the API accepts as ``Authorization: Bearer``), set by the
+# chat route when the gateway runs with authentication on. Backends pass it to the finance-mcp ``ApiClient`` so the
+# tools act with the user's own credential; None means the legacy X-User-Id identity.
+current_auth_token: ContextVar[str | None] = ContextVar("finance_current_auth_token", default=None)
 
 
 class AgentError(Exception):

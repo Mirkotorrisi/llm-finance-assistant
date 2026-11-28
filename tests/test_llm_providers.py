@@ -12,6 +12,7 @@ from pydantic import BaseModel
 
 from src.llm import LLMClient, LLMError, create_llm_client
 from src.llm.categorize import categorize_orders, categorize_transactions
+from src.llm.anthropic_client import AnthropicClient
 from src.llm.claude_client import ClaudeClient
 from src.llm.openai_client import OpenAIClient
 from src.services.amazon_order_parser import AmazonOrderParser
@@ -165,6 +166,79 @@ def test_openai_errors_and_missing_key(monkeypatch):
         run(OpenAIClient().structured("s", "u", Items))
 
 
+# --------------------------------------------------------------------------- Anthropic provider
+
+
+class _FakeMessages:
+    """``messages.parse`` / ``messages.create`` scripted: records the kwargs, answers or raises."""
+
+    def __init__(self, parsed=None, content=None, fail=False, stop_reason="end_turn"):
+        self.parsed, self.content, self.fail, self.stop_reason, self.kwargs = parsed, content, fail, stop_reason, None
+
+    async def parse(self, **kwargs):
+        self.kwargs = kwargs
+        if self.fail:
+            raise RuntimeError("boom")
+        return type("P", (), {"parsed_output": self.parsed, "stop_reason": self.stop_reason})
+
+    async def create(self, **kwargs):
+        self.kwargs = kwargs
+        if self.fail:
+            raise RuntimeError("boom")
+        return type("M", (), {"content": self.content or [], "stop_reason": self.stop_reason})
+
+
+def _anthropic_with(messages, model="claude-opus-5-5"):
+    return AnthropicClient(model=model, client=type("X", (), {"messages": messages}))
+
+
+def test_anthropic_structured_passes_schema_and_returns_parsed():
+    messages = _FakeMessages(parsed=Items(items=[7]))
+    result = run(_anthropic_with(messages).structured("sys", "usr", Items, temperature=0.3))
+    assert result == Items(items=[7])
+    assert messages.kwargs["output_format"] is Items and messages.kwargs["system"] == "sys"
+    assert messages.kwargs["messages"] == [{"role": "user", "content": "usr"}]
+    assert messages.kwargs["model"] == "claude-opus-5-5" and messages.kwargs["max_tokens"] == 16000
+    assert "temperature" not in messages.kwargs  # not a parameter of the current API
+
+
+def test_anthropic_errors_refusal_and_missing_key(monkeypatch):
+    with pytest.raises(LLMError, match="Anthropic request failed"):
+        run(_anthropic_with(_FakeMessages(fail=True)).structured("s", "u", Items))
+    with pytest.raises(LLMError, match="no structured output"):
+        run(_anthropic_with(_FakeMessages(parsed=None)).structured("s", "u", Items))
+    with pytest.raises(LLMError, match="refusal"):
+        run(_anthropic_with(_FakeMessages(parsed=Items(items=[]), stop_reason="refusal")).structured("s", "u", Items))
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "")
+    with pytest.raises(LLMError, match="ANTHROPIC_API_KEY"):
+        run(AnthropicClient().structured("s", "u", Items))
+
+
+def test_anthropic_web_search_uses_the_server_tool_and_joins_text():
+    blocks = [
+        type("S", (), {"type": "server_tool_use", "name": "web_search"}),
+        type("R", (), {"type": "web_search_tool_result", "content": []}),
+        type("T", (), {"type": "text", "text": "Esselunga "}),
+        type("T", (), {"type": "text", "text": "is a supermarket."}),
+    ]
+    messages = _FakeMessages(content=blocks)
+    assert run(_anthropic_with(messages).web_search("what is Esselunga?")) == "Esselunga is a supermarket."
+    assert messages.kwargs["tools"] == [{"type": "web_search_20260209", "name": "web_search"}]
+    assert messages.kwargs["messages"] == [{"role": "user", "content": "what is Esselunga?"}]
+    with pytest.raises(LLMError, match="Anthropic request failed"):
+        run(_anthropic_with(_FakeMessages(fail=True)).web_search("x"))
+
+
+def test_anthropic_batch_model_follows_the_chat_model(monkeypatch):
+    for var in ("FINANCE_ANTHROPIC_MODEL", "FINANCE_ANTHROPIC_BATCH_MODEL"):
+        monkeypatch.delenv(var, raising=False)
+    assert AnthropicClient().model == "claude-opus-5-5"
+    monkeypatch.setenv("FINANCE_ANTHROPIC_MODEL", "claude-sonnet-5-5")
+    assert AnthropicClient().model == "claude-sonnet-5-5"
+    monkeypatch.setenv("FINANCE_ANTHROPIC_BATCH_MODEL", "claude-haiku-5-5")
+    assert AnthropicClient().model == "claude-haiku-5-5"
+
+
 # --------------------------------------------------------------------------- factory
 
 
@@ -174,6 +248,8 @@ def test_provider_selection_precedence(monkeypatch):
     assert create_llm_client().name == "claude"
     monkeypatch.setenv("FINANCE_BACKEND", "openai")
     assert create_llm_client().name == "openai"  # one switch moves chat and batch jobs
+    monkeypatch.setenv("FINANCE_BACKEND", "anthropic")
+    assert create_llm_client().name == "anthropic"
     monkeypatch.setenv("FINANCE_LLM_PROVIDER", "claude")
     assert create_llm_client().name == "claude"  # explicit override wins
     with pytest.raises(ValueError, match="Unknown LLM provider"):

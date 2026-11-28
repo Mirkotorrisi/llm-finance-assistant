@@ -14,17 +14,30 @@ FINANCE_API_URL = os.getenv("FINANCE_API_URL", "http://localhost:8080")
 # execution context instead of in the client; every call sends them as X-User-Id / X-Workspace-Id.
 _workspace_id: ContextVar[Optional[int]] = ContextVar("finance_workspace_id", default=None)
 _user_id: ContextVar[Optional[str]] = ContextVar("finance_user_id", default=None)
+# the JWT the API gets as ``Authorization: Bearer`` (FINANCE_AUTH_MODE=on); None in mode off
+_auth_token: ContextVar[Optional[str]] = ContextVar("finance_auth_token", default=None)
 
 
 @contextmanager
-def request_context(workspace_id: Optional[int] = None, user_id: Optional[str] = None) -> Iterator[None]:
-    """Scope every API call made inside the block to a workspace and user."""
-    tokens = (_workspace_id.set(workspace_id), _user_id.set(user_id))
+def request_context(
+    workspace_id: Optional[int] = None, user_id: Optional[str] = None, token: Optional[str] = None
+) -> Iterator[None]:
+    """Scope every API call made inside the block to a workspace and user.
+
+    ``token`` is sent as ``Authorization: Bearer``; when omitted the gateway signs a service token for ``user_id``
+    (``src.auth.background_token``: None in auth mode off, so nothing changes for a local install).
+    """
+    if token is None:
+        from src.auth import background_token
+
+        token = background_token(user_id)
+    tokens = (_workspace_id.set(workspace_id), _user_id.set(user_id), _auth_token.set(token))
     try:
         yield
     finally:
         _workspace_id.reset(tokens[0])
         _user_id.reset(tokens[1])
+        _auth_token.reset(tokens[2])
 
 
 def scope_headers() -> Dict[str, str]:
@@ -33,7 +46,14 @@ def scope_headers() -> Dict[str, str]:
         headers["X-Workspace-Id"] = str(_workspace_id.get())
     if _user_id.get():
         headers["X-User-Id"] = str(_user_id.get())
+    if _auth_token.get():
+        headers["Authorization"] = f"Bearer {_auth_token.get()}"
     return headers
+
+
+def current_token() -> Optional[str]:
+    """The token of the current request context (for clients that build their own headers)."""
+    return _auth_token.get()
 
 
 class FinanceApiClient:

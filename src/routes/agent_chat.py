@@ -6,12 +6,14 @@ import logging
 import os
 from typing import Optional
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from src.agent import get_backend
+from src.agent.base import current_auth_token
 from src.agent.confirm import ToolError, execute, pending_actions
+from src.auth import Identity, background_token, current_identity, effective_user_id
 from src.chat_history import get_history, with_transcript
 
 logger = logging.getLogger(__name__)
@@ -71,17 +73,22 @@ class _TurnRecord:
 
 
 @router.post("/chat/stream")
-async def chat_stream(request: StreamChatRequest):
+async def chat_stream(request: StreamChatRequest, identity: Identity = Depends(current_identity)):
     """Server-sent events: status / text_delta / ui_component events, then done or error.
 
     Every turn is recorded in the chat history (API ``/api/chat-sessions``) so the conversation can be reopened;
     when the engine no longer holds the session (restart, expiry) the stored transcript is replayed to it first.
+    With authentication on, the user is the one in the token: the ``user_id`` of the body is ignored.
     """
     backend = get_backend()
     history = get_history()
-    sid, uid, wid = request.session_id, request.user_id, request.workspace_id
+    sid, wid = request.session_id, request.workspace_id
+    uid = effective_user_id(identity, request.user_id) or "anonymous"
 
     async def generate():
+        # the agent's tool calls happen in this task, after the request's own token may have expired: a service
+        # token for the same user (None with auth off, see finance_mcp.ApiClient)
+        current_auth_token.set(background_token(uid))
         message = request.message
         if not backend.has_session(sid, uid, wid):
             message = with_transcript(await history.transcript(sid, uid, wid), message)
@@ -110,16 +117,18 @@ async def chat_stream(request: StreamChatRequest):
 
 
 @router.post("/chat/session")
-async def chat_session(request: WarmRequest):
+async def chat_session(request: WarmRequest, identity: Identity = Depends(current_identity)):
     """Pre-start the agent for a session so the first message skips the startup cost."""
     backend = get_backend()
-    asyncio.create_task(_warm(backend, request))
+    uid = effective_user_id(identity, request.user_id) or "anonymous"
+    asyncio.create_task(_warm(backend, request, uid))
     return {"backend": backend.name, "warming": True}
 
 
-async def _warm(backend, request: WarmRequest) -> None:
+async def _warm(backend, request: WarmRequest, user_id: str) -> None:
     try:
-        await backend.warm(request.session_id, request.user_id, request.workspace_id)
+        current_auth_token.set(background_token(user_id))
+        await backend.warm(request.session_id, user_id, request.workspace_id)
     except Exception as e:  # noqa: BLE001 - warming is best effort
         logger.warning("warm-up failed: %s", e)
 
@@ -135,12 +144,16 @@ class ConfirmRequest(BaseModel):
 
 
 @router.post("/chat/confirm")
-async def chat_confirm(request: ConfirmRequest):
+async def chat_confirm(request: ConfirmRequest, identity: Identity = Depends(current_identity)):
     """Run (or drop) a destructive action the agent proposed. The action is executed with the identity the agent
-    was acting for when it proposed it; an unknown or expired id is 404."""
+    was acting for when it proposed it; an unknown or expired id is 404. With authentication on, only the user the
+    agent was acting for can confirm (or cancel) it."""
     item = pending_actions.pop(request.confirmation_id)
     if item is None:
         raise HTTPException(status_code=404, detail="This action is no longer pending (already handled or expired)")
+    if identity.kind == "user" and identity.user_id != item.user_id:
+        pending_actions._items[item.confirmation_id] = item  # not theirs: leave it for its owner
+        raise HTTPException(status_code=403, detail="This action was proposed to another user")
     if not request.approve:
         return {"status": "cancelled", "tool": item.tool}
     api_url = os.getenv("FINANCE_API_URL", "http://localhost:8080")

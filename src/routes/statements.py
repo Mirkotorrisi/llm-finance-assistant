@@ -8,8 +8,9 @@ from typing import Any, Dict, Optional
 from uuid import uuid4
 
 import httpx
-from fastapi import APIRouter, BackgroundTasks, File, Form, Header, HTTPException, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, Header, HTTPException, UploadFile
 
+from src.auth import Identity, current_identity, effective_user_id
 from src.api_client import get_api_client, request_context
 from src.llm import get_llm_client
 from src.services import FileProcessor, FileValidationError, TransactionParser
@@ -191,8 +192,10 @@ async def upload_statement(
     account_id: int = Form(..., description="The bank account or card this statement belongs to."),
     x_workspace_id: Optional[int] = Header(default=None),
     x_user_id: Optional[str] = Header(default=None),
+    identity: Identity = Depends(current_identity),
 ) -> Dict[str, str]:
     """Read the file and start processing in background. Returns a job_id for polling."""
+    x_user_id = effective_user_id(identity, x_user_id)
     file_content = await read_upload(file)
     logger.info(f"Received file upload: {file.filename}, size: {len(file_content)} bytes")
 
