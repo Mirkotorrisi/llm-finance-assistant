@@ -89,7 +89,11 @@ async def _run_statement_job(job_id: str, filename: str, file_content: bytes, ac
 
         # what a known broker/savings statement says beyond its rows (closing balance, holdings at statement date)
         meta = next((r.pop("__meta__") for r in extracted_data if isinstance(r, dict) and "__meta__" in r), None)
-        extracted_data = [r for r in extracted_data if not (isinstance(r, dict) and r.get("date") is None and "amount" not in r)]
+        # drop only the placeholder a known statement with no rows leaves behind: PDF chunks (pdf_text) have no date either
+        extracted_data = [
+            r for r in extracted_data
+            if not (isinstance(r, dict) and "pdf_text" not in r and r.get("date") is None and "amount" not in r)
+        ]
 
         is_pdf = extracted_data and all("pdf_text" in r for r in extracted_data)
         _jobs[job_id].update({

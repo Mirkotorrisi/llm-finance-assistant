@@ -246,3 +246,30 @@ def test_with_a_blueprint_the_model_is_limited_to_its_categories_and_answers_wai
     assert (sent["Test Grocery"]["category"], sent["Test Grocery"]["category_source"]) == ("spesa", "ai")
     assert sent["Test Grocery"]["confidence"] is not None
     assert job["result"]["needs_review"] == 2  # the two model answers; the rule is already confirmed
+
+
+def test_a_pdf_without_a_known_layout_is_read_by_the_model(env, monkeypatch):
+    """Regression: the filter for the empty-statement placeholder (date None, no amount) used to drop the PDF chunks
+    too, so every generic PDF (e.g. Trade Republic) completed with 0 transactions and the model was never called."""
+    client, api, llm = env
+
+    class ExtractingLLM(StubLLM):
+        async def structured(self, system, user, schema, *, temperature=0.0):
+            if user.startswith("Bank statement text:"):
+                self.prompts.append(user)
+                return schema.model_validate({"transactions": [
+                    {"date": "2026-02-03", "description": "Trade Republic Grocery", "amount": -20.0, "currency": "EUR"},
+                ]})
+            return await super().structured(system, user, schema, temperature=temperature)
+
+    extracting = ExtractingLLM(llm.categories)
+    monkeypatch.setattr("src.services.transaction_parser.get_llm_client", lambda: extracting)
+    monkeypatch.setattr("src.routes.statements.get_llm_client", lambda: extracting)
+    monkeypatch.setattr(
+        "src.services.file_processor.FileProcessor.process_file",
+        staticmethod(lambda filename, content, size: [{"pdf_text": "03.02.2026 Grocery -20,00", "chunk_index": 0, "pages": "pages 1-9"}]),
+    )
+
+    result = upload(client, "Estratto conto.pdf", b"%PDF-1.4 fake")["result"]
+    assert extracting.prompts and extracting.prompts[0].startswith("Bank statement text:")
+    assert result["transactions_processed"] == 1 and result["transactions_added"] == 1
