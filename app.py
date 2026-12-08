@@ -19,6 +19,7 @@ from src.routes.core import router as core_router
 from src.routes.search import router as search_router
 from src.routes.statements import router as statements_router
 from src.routes.uploads import router as uploads_router
+from src.routes.webhooks import router as webhooks_router
 
 from src.api_client import get_api_client, reset_api_client
 from src.auth import auth_mode, authenticate, checker, is_public_path, require_secret, reset_checker
@@ -104,6 +105,7 @@ app.include_router(statements_router)
 app.include_router(uploads_router)
 app.include_router(amazon_router)
 app.include_router(banking_router)
+app.include_router(webhooks_router)
 
 
 if __name__ == "__main__":

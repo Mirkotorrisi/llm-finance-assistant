@@ -95,12 +95,23 @@ def on(monkeypatch):
     monkeypatch.setenv("FINANCE_AUTH_MODE", "on")
 
 
-def test_a_request_without_a_token_is_refused_but_health_is_public(gateway, on):
+def test_a_request_without_a_token_is_refused_but_health_is_public(gateway, on, monkeypatch):
     client, _, backend = gateway
     assert chat(client).status_code == 401
     assert client.get("/health").status_code == 200
     assert client.get("/agent/info").status_code == 200  # backend name only: `finance status` reads it without a token
     assert client.get("/banking/callback", follow_redirects=False).status_code == 302  # the bank's redirect back
+    # the Amazon email webhook has its own secret instead of a token (the job itself is not run here)
+    monkeypatch.setenv("AMAZON_WEBHOOK_SECRET", "hook-secret")
+
+    async def no_job(job_id, thread):
+        return None
+
+    monkeypatch.setattr("src.routes.webhooks._process", no_job)
+    thread = {"threadId": "t", "messages": [{"messageId": "m", "subject": "x", "plainText": "y"}]}
+    assert client.post("/webhooks/amazon-email", json=thread).status_code == 401
+    assert client.post("/webhooks/amazon-email", json=thread, headers={"X-Webhook-Secret": "hook-secret"}).status_code == 202
+    assert client.get("/webhooks/amazon-email/jobs/nope").status_code == 401  # polling needs a session
     assert backend.users == []
 
 
