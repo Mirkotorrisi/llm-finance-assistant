@@ -18,13 +18,14 @@ from datetime import datetime
 from typing import Any
 from uuid import uuid4
 
-from fastapi import APIRouter, BackgroundTasks, Header, HTTPException, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Request
 from pydantic import BaseModel, Field
 from src.api_client import get_api_client, request_context
 from src.llm import LLMError, get_llm_client
 from src.llm.amazon_email import (
     AmazonEmailReading,
     email_text,
+    find_order_number,
     read_amazon_email,
 )
 
@@ -73,6 +74,11 @@ def check_secret(given: str | None) -> None:
         raise HTTPException(status_code=401, detail="Invalid webhook secret")
 
 
+def require_secret(x_webhook_secret: str | None = Header(default=None)) -> None:
+    """As a dependency the check runs before the body is validated: a caller without the secret gets 401, not 422."""
+    check_secret(x_webhook_secret)
+
+
 def _parse_date(value: str | None) -> datetime | None:
     if not value:
         return None
@@ -106,9 +112,8 @@ async def amazon_email(
     thread: EmailThread,
     background_tasks: BackgroundTasks,
     request: Request,
-    x_webhook_secret: str | None = Header(default=None),
+    _: None = Depends(require_secret),
 ) -> dict[str, Any]:
-    check_secret(x_webhook_secret)
     job_id = str(uuid4())
     if len(_jobs) >= MAX_JOBS:  # the script never polls: keep the recent ones only
         for old in list(_jobs)[: len(_jobs) - MAX_JOBS + 1]:
@@ -140,11 +145,15 @@ async def _process(job_id: str, thread: EmailThread) -> None:
 async def _run(job_id: str, thread: EmailThread) -> None:
     api = await get_api_client()
     ids = [m.messageId for m in thread.messages]
+    numbers = {n for m in thread.messages if (n := find_order_number(m.subject or "", email_text(m.plainText, m.htmlBody)))}
     try:
-        seen = set((await api.request("GET", "/api/amazon-orders/seen", params={"message_ids": ",".join(ids)}))["seen"])
+        check = await api.request(
+            "GET", "/api/amazon-orders/seen", params={"message_ids": ",".join(ids), "order_numbers": ",".join(sorted(numbers))}
+        )
+        seen, known = set(check["seen"]), set(check.get("orders") or [])
     except Exception as exc:  # noqa: BLE001
         logger.warning("Could not check the seen messages: %s", exc)
-        seen = set()
+        seen, known = set(), set()
     try:
         blueprint = (await api.request("GET", "/api/workspaces/current/blueprint")).get("blueprint") or {}
     except Exception as exc:  # noqa: BLE001
@@ -165,20 +174,31 @@ async def _run(job_id: str, thread: EmailThread) -> None:
         subject = message.subject or thread.subject or ""
         reading: AmazonEmailReading | None = None
         error: str | None = None
-        try:
-            reading = await read_amazon_email(get_llm_client(), subject, message.sender or "", message.date or "", text, blueprint)
-        except LLMError as exc:
-            error = str(exc)
-            logger.warning("Amazon email %s not read: %s", message.messageId, exc)
-        payload = _order_payload(thread, message, subject, text, reading)
+        number = find_order_number(subject, text)
+        if number and number in known:  # shipping, delivery, review request of an order already stored: no model
+            payload = _follow_up_payload(thread, message, subject, text, number)
+        else:
+            try:
+                reading = await read_amazon_email(get_llm_client(), subject, message.sender or "", message.date or "", text, blueprint)
+            except LLMError as exc:
+                error = str(exc)
+                logger.warning("Amazon email %s not read: %s", message.messageId, exc)
+            payload = _order_payload(thread, message, subject, text, reading)
+            if payload["email_kind"] == "order_confirmation":
+                known.add(payload["order_number"])  # the next message of the thread about it is a follow-up
         try:
             stored = await api.request("POST", "/api/amazon-orders", json=payload)
         except Exception as exc:  # noqa: BLE001
             results.append({"message_id": message.messageId, "outcome": "error", "error": str(exc)})
             continue
+        outcome = "duplicate" if stored.get("duplicate") else "stored"
+        if payload["email_kind"] == "follow_up":
+            outcome = "follow_up"
+        elif payload["email_kind"] != "order_confirmation":
+            outcome = "ignored"
         results.append({
             "message_id": message.messageId,
-            "outcome": "ignored" if payload["email_kind"] != "order_confirmation" else ("duplicate" if stored.get("duplicate") else "stored"),
+            "outcome": outcome,
             "order_id": stored.get("id"),
             "order_number": stored.get("order_number"),
             "status": stored.get("status"),
@@ -194,6 +214,7 @@ async def _run(job_id: str, thread: EmailThread) -> None:
             "orders_stored": sum(1 for r in results if r.get("outcome") == "stored"),
             "orders_matched": sum(1 for r in results if r.get("status") == "matched" and r.get("outcome") == "stored"),
             "ignored": sum(1 for r in results if r.get("outcome") == "ignored"),
+            "follow_ups": sum(1 for r in results if r.get("outcome") == "follow_up"),
             "already_seen": sum(1 for r in results if r.get("outcome") == "already_seen"),
             "messages": results,
         },
@@ -201,11 +222,9 @@ async def _run(job_id: str, thread: EmailThread) -> None:
     logger.info("Amazon webhook thread %s: %s", thread.threadId, {k: v for k, v in _jobs[job_id]["result"].items() if k != "messages"})
 
 
-def _order_payload(thread: EmailThread, message: EmailMessage, subject: str, text: str, reading: AmazonEmailReading | None) -> dict[str, Any]:
-    """What the API stores. Without a reading (model down) the email is kept as ``other`` with its text, so the
-    user can see it arrived and the assistant can still read it; it is not re-read automatically."""
+def _message_base(thread: EmailThread, message: EmailMessage, subject: str, text: str) -> dict[str, Any]:
     received = _parse_date(message.date) or _parse_date(thread.lastMessageDate)
-    base: dict[str, Any] = {
+    return {
         "thread_id": thread.threadId,
         "message_id": message.messageId,
         "subject": subject[:300],
@@ -213,6 +232,24 @@ def _order_payload(thread: EmailThread, message: EmailMessage, subject: str, tex
         "received_at": received.isoformat() if received else None,
         "text": text,
     }
+
+
+def _follow_up_payload(thread: EmailThread, message: EmailMessage, subject: str, text: str, number: str) -> dict[str, Any]:
+    """An email about an order already stored as a confirmation, kept without reading it (no model call)."""
+    return {
+        **_message_base(thread, message, subject, text),
+        "email_kind": "follow_up",
+        "order_number": None,
+        "summary": f"Seguito dell'ordine {number}, già registrato: non letto dal modello.",
+        "confidence": 1.0,
+        "items": [],
+    }
+
+
+def _order_payload(thread: EmailThread, message: EmailMessage, subject: str, text: str, reading: AmazonEmailReading | None) -> dict[str, Any]:
+    """What the API stores. Without a reading (model down) the email is kept as ``other`` with its text, so the
+    user can see it arrived and the assistant can still read it; it is not re-read automatically."""
+    base = _message_base(thread, message, subject, text)
     if reading is None:
         return {**base, "email_kind": "other", "order_number": None, "summary": "Email non letta: modello non disponibile.", "items": []}
     is_order = reading.email_kind == "order_confirmation" and bool(reading.order_number)

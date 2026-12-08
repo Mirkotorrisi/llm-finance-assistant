@@ -87,7 +87,9 @@ class FakeApi:
             return {"blueprint": self.blueprint}
         if (method, path) == ("GET", "/api/amazon-orders/seen"):
             ids = params["message_ids"].split(",")
-            return {"seen": sorted(i for i in ids if i in self.seen)}
+            numbers = [n for n in params.get("order_numbers", "").split(",") if n]
+            known = {o["order_number"] for o in self.orders if o["email_kind"] == "order_confirmation"}
+            return {"seen": sorted(i for i in ids if i in self.seen), "orders": sorted(n for n in numbers if n in known)}
         if (method, path) == ("POST", "/api/amazon-orders"):
             self.seen.add(json["message_id"])
             is_order = json["email_kind"] == "order_confirmation"
@@ -184,6 +186,7 @@ def test_the_secret_is_required_and_checked(env, monkeypatch):
     client, api, _ = env
     assert post(client, thread(order_message()), secret=None).status_code == 401
     assert post(client, thread(order_message()), secret="wrong").status_code == 401
+    assert post(client, {"not": "a thread"}, secret=None).status_code == 401  # the secret is checked before the body
     monkeypatch.setenv("AMAZON_WEBHOOK_SECRET", "")
     assert post(client, thread(order_message())).status_code == 503
     assert api.orders == []
@@ -191,7 +194,8 @@ def test_the_secret_is_required_and_checked(env, monkeypatch):
 
 def test_an_order_email_is_read_stored_and_matched_and_a_shipping_notice_is_ignored(env):
     client, api, llm = env
-    result = job(client, post(client, thread(order_message(), shipping_message())))
+    notice = {**shipping_message(), "subject": "Il tuo pacco è in viaggio", "plainText": "Spedito. Traccia la spedizione."}  # no order number
+    result = job(client, post(client, thread(order_message(), notice)))
     assert result["status"] == "complete", result
     assert result["result"]["orders_stored"] == 1 and result["result"]["orders_matched"] == 1 and result["result"]["ignored"] == 1
     assert [r["outcome"] for r in result["result"]["messages"]] == ["stored", "ignored"]
@@ -202,6 +206,25 @@ def test_an_order_email_is_read_stored_and_matched_and_a_shipping_notice_is_igno
     assert [i["category"] for i in order["items"]] == ["bambini", "casa"] and order["items"][0]["quantity"] == 2
     assert order["thread_id"] == "t1" and order["message_id"] == "m1" and "Pannolini" in order["text"]
     assert notice["email_kind"] == "shipping" and notice["items"] == [] and notice["order_number"] is None
+    assert len(llm.calls) == 2
+
+
+def test_a_follow_up_of_a_known_order_is_kept_without_the_model(env):
+    client, api, llm = env
+    # the confirmation and its shipping notice in one thread: one reading, the notice is a follow-up
+    result = job(client, post(client, thread(order_message(), shipping_message())))
+    assert [r["outcome"] for r in result["result"]["messages"]] == ["stored", "follow_up"]
+    assert result["result"]["follow_ups"] == 1 and len(llm.calls) == 1
+    notice = api.orders[1]
+    assert notice["email_kind"] == "follow_up" and notice["order_number"] is None and "403-1234567-7654321" in notice["summary"]
+    assert "Il tuo pacco" in notice["text"]  # kept for the user, like every email
+    # a later thread about the same order (delivery) never reaches the model either
+    delivered = {**shipping_message("m7"), "subject": "Consegnato: il tuo ordine 403-1234567-7654321"}
+    result = job(client, post(client, thread(delivered, thread_id="t3")))
+    assert result["result"]["messages"][0]["outcome"] == "follow_up" and len(llm.calls) == 1
+    # an order number the app does not know is read as before
+    unknown = {**shipping_message("m8"), "subject": "Spedito: il tuo ordine", "plainText": "Spedito: ordine 111-2222222-3333333 in viaggio."}
+    job(client, post(client, thread(unknown, thread_id="t4")))
     assert len(llm.calls) == 2
 
 
