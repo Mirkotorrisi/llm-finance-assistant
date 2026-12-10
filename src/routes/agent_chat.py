@@ -135,7 +135,9 @@ async def _warm(backend, request: WarmRequest, user_id: str) -> None:
 
 @router.get("/agent/info")
 async def agent_info():
-    return get_backend().info()
+    from src.research import researcher
+
+    return {**get_backend().info(), "web_search": researcher().info()}
 
 
 class ConfirmRequest(BaseModel):

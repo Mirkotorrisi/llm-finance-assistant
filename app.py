@@ -16,6 +16,7 @@ from src.routes.amazon import router as amazon_router
 from src.routes.banking import router as banking_router, scheduler as bank_scheduler
 from src.banking.logging import install as install_log_redaction
 from src.routes.core import router as core_router
+from src.routes.research import router as research_router
 from src.routes.search import router as search_router
 from src.routes.statements import router as statements_router
 from src.routes.uploads import router as uploads_router
@@ -101,6 +102,7 @@ async def _authenticate(request: Request, call_next):
 app.include_router(core_router)
 app.include_router(agent_chat_router)
 app.include_router(search_router)
+app.include_router(research_router)
 app.include_router(statements_router)
 app.include_router(uploads_router)
 app.include_router(amazon_router)

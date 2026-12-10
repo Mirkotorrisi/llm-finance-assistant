@@ -44,3 +44,7 @@ def no_real_llm(monkeypatch, tmp_path):
     import src.llm.factory as factory
 
     monkeypatch.setattr(factory, "_client", None)
+    # the web research layer (budget windows, injected fake provider) starts clean too
+    import src.research as research
+
+    research.reset_researcher()

@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from finance_mcp.registry import ApiClient, ToolError, call_tool, openai_tools
+from finance_mcp.registry import WEB_RESEARCH_TOOL, ApiClient, ToolError, call_tool, openai_tools
 
 from src.agent.confirm import confirm_writes_enabled, pending_actions
 from src.agent.base import (
@@ -35,6 +35,7 @@ from src.agent.base import (
     ui_component,
 )
 from src.agent.claude_code import ClaudeConfig, load_system_prompt, normalize_component
+from src.research import web_search_enabled
 
 logger = logging.getLogger(__name__)
 
@@ -49,6 +50,8 @@ class OpenAIConfig:
     api_url: str = field(default_factory=lambda: os.getenv("FINANCE_API_URL", "http://localhost:8080"))
     # destructive tools wait for the user's click in the app (FINANCE_CHAT_CONFIRM_WRITES, default on)
     confirm_writes: bool = field(default_factory=confirm_writes_enabled)
+    # the quarantined web search tool (FINANCE_WEB_SEARCH, default on); see src.research
+    web_search: bool = field(default_factory=web_search_enabled)
     max_steps: int = field(default_factory=lambda: int(os.getenv("FINANCE_MAX_TOOL_STEPS", "12")))
     turn_timeout: float = field(default_factory=lambda: float(os.getenv("FINANCE_TURN_TIMEOUT", "180")))
     session_ttl: float = field(default_factory=lambda: float(os.getenv("FINANCE_SESSION_TTL", "21600")))
@@ -68,6 +71,8 @@ class _Conversation:
     messages: list[dict[str, Any]] = field(default_factory=list)
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     last_used: float = field(default_factory=time.monotonic)
+    # web content has entered this conversation: from now on every write waits for the user's click
+    web_tainted: bool = False
 
 
 def _trim(messages: list[dict[str, Any]], limit: int) -> None:
@@ -93,7 +98,7 @@ class OpenAIToolsBackend(AgentBackend):
     def __init__(self, cfg: OpenAIConfig | None = None, client: Any = None) -> None:
         self.cfg = cfg or OpenAIConfig()
         self._client = client  # injectable for tests; built on first use otherwise
-        self._tools = openai_tools()
+        self._tools = openai_tools(web=self.cfg.web_search)
         self._sessions: dict[str, _Conversation] = {}
 
     # ------------------------------------------------------------------ plumbing
@@ -224,7 +229,10 @@ class OpenAIToolsBackend(AgentBackend):
                     continue
                 try:
                     result = await asyncio.wait_for(
-                        call_tool(api, c["name"], args, confirm=self.cfg.confirm_writes),
+                        call_tool(
+                            api, c["name"], args, confirm=self.cfg.confirm_writes, web=self.cfg.web_search,
+                            confirm_all=conv.web_tainted,
+                        ),
                         timeout=max(deadline - time.monotonic(), 1),
                     )
                 except ToolError as e:
@@ -235,6 +243,8 @@ class OpenAIToolsBackend(AgentBackend):
                     conv.messages.append(_tool_message(c["id"], f"Error: {type(e).__name__}: {e}"))
                     continue
                 conv.messages.append(_tool_message(c["id"], result))
+                if c["name"] == WEB_RESEARCH_TOOL:
+                    conv.web_tainted = True
                 pending = pending_actions.register(result, session_id, conv.user_id, conv.workspace_id, len(components))
                 if pending:  # a deferred destructive tool: the user confirms it in the card
                     components.append(pending)

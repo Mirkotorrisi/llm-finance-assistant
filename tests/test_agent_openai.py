@@ -246,3 +246,33 @@ def test_a_deferred_destructive_tool_becomes_a_confirmation_card(tools):
     assert events[-1]["ui"]["components"] == cards
     item = pending_actions.pop("oa0001ff")
     assert item and (item.user_id, item.workspace_id, item.tool, item.args) == ("u9", 7, "undo_import", {"batch_id": 3})
+
+
+def test_after_web_research_every_write_is_asked_as_a_confirmation(monkeypatch):
+    """Once web_research answered, call_tool gets confirm_all=True for the rest of the conversation."""
+    seen = []
+
+    async def fake_call_tool(api, name, args, **kwargs):
+        seen.append((name, kwargs.get("confirm_all"), kwargs.get("web")))
+        return {"answer": "x", "sources": []} if name == "web_research" else {"ok": True}
+
+    monkeypatch.setattr(mod, "call_tool", fake_call_tool)
+    client = FakeOpenAI(
+        call(0, "add_transaction", {"amount": -1, "category": "c", "description": "d"}, "c1"),
+        call(0, "web_research", {"question": "spesa media famiglie"}, "c2"),
+        call(0, "add_transaction", {"amount": -2, "category": "c", "description": "d"}, "c3"),
+        text("fatto"),
+        call(0, "list_accounts", {}, "c4"),
+        text("ok"),
+    )
+    b = backend(client)
+    run(collect(b))
+    run(collect(b, "e ora?"))
+    assert seen == [
+        ("add_transaction", False, True),
+        ("web_research", False, True),
+        ("add_transaction", True, True),
+        ("list_accounts", True, True),
+    ]
+    assert "web_research" in [t["function"]["name"] for t in client.requests[0]["tools"]]
+    assert "web_research" not in [t["function"]["name"] for t in backend(FakeOpenAI(), web_search=False)._tools]

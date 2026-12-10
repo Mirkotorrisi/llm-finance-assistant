@@ -23,6 +23,7 @@ from typing import Any
 
 from src.agent.confirm import confirm_writes_enabled, pending_actions
 from src.child_env import child_env
+from src.research import web_search_enabled
 from src.agent.base import (
     AgentBackend,
     AgentError,
@@ -40,6 +41,7 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 MCP_SERVER_NAME = "finance"
 TOOL_PREFIX = f"mcp__{MCP_SERVER_NAME}__"
 RENDER_TOOL = f"{TOOL_PREFIX}render_component"
+WEB_RESEARCH_STATUS = "web_research"  # the status event of the web tool, as the parser emits it
 
 FALLBACK_PROMPT = """You help one person track income and expenses through the finance tools.
 Amounts: negative = expense, positive = income. Dates are YYYY-MM-DD. Reply in the user's language.
@@ -57,6 +59,8 @@ class ClaudeConfig:
     model: str = field(default_factory=lambda: os.getenv("FINANCE_CLAUDE_MODEL", "haiku"))
     # destructive tools wait for the user's click in the app (FINANCE_CHAT_CONFIRM_WRITES, default on)
     confirm_writes: bool = field(default_factory=confirm_writes_enabled)
+    # the quarantined web search tool (FINANCE_WEB_SEARCH, default on); see src.research
+    web_search: bool = field(default_factory=web_search_enabled)
     api_url: str = field(default_factory=lambda: os.getenv("FINANCE_API_URL", "http://localhost:8080"))
     home: Path = field(
         default_factory=lambda: Path(os.getenv("FINANCE_AGENT_HOME", str(Path.home() / ".finance-assistant" / "agent")))
@@ -260,6 +264,8 @@ class ClaudeSession:
         self._stderr_task: asyncio.Task | None = None
         self._mcp_status: str | None = None
         self.token_expires_at: float | None = None  # monotonic; None when auth is off
+        # web content has entered this conversation: a resumed finance-mcp process must start deferring writes too
+        self.web_tainted = False
 
     def _write_mcp_config(self) -> Path:
         self.cfg.home.mkdir(parents=True, exist_ok=True)
@@ -277,6 +283,8 @@ class ClaudeSession:
                                 "FINANCE_GATEWAY_URL": os.getenv("FINANCE_GATEWAY_URL", "http://127.0.0.1:8000"),
                                 "FINANCE_USER_ID": self.user_id,
                                 **({"FINANCE_MCP_CONFIRM_WRITES": "1"} if self.cfg.confirm_writes else {}),
+                                **({"FINANCE_WEB_SEARCH": "1"} if self.cfg.web_search else {}),
+                                **({"FINANCE_MCP_WEB_TAINTED": "1"} if self.web_tainted else {}),
                                 **({"FINANCE_WORKSPACE_ID": str(self.workspace_id)} if self.workspace_id is not None else {}),
                             },
                         }
@@ -402,6 +410,8 @@ class ClaudeSession:
                         return
                     else:
                         for out in parser.feed(ev):
+                            if out.get("type") == "status" and out.get("tool") == WEB_RESEARCH_STATUS:
+                                self.web_tainted = True
                             yield out
             except AgentError as e:
                 yield error(str(e))

@@ -44,6 +44,9 @@ FAKE_CLAUDE = textwrap.dedent(
               "mcp_servers": [{{"name": "finance", "status": os.environ.get("FAKE_MCP_STATUS", "connected")}}]}})
         emit({{"type": "stream_event", "event": {{"type": "content_block_start",
               "content_block": {{"type": "tool_use", "name": "mcp__finance__list_transactions"}}}}}})
+        if "cerca" in msg:
+            emit({{"type": "stream_event", "event": {{"type": "content_block_start",
+                  "content_block": {{"type": "tool_use", "name": "mcp__finance__web_research"}}}}}})
         emit({{"type": "stream_event", "event": {{"type": "content_block_start", "content_block": {{"type": "text"}}}}}})
         for chunk in ("Turno ", str(turn), " ok"):
             emit({{"type": "stream_event", "event": {{"type": "content_block_delta",
@@ -252,7 +255,8 @@ def test_chat_stream_route_emits_sse(monkeypatch):
     assert res.headers["content-type"].startswith("text/event-stream")
     events = [json.loads(chunk[len("data: "):]) for chunk in res.text.strip().split("\n\n")]
     assert events == [{"type": "text_delta", "text": "s/u/hi/None"}, {"type": "done", "text": "fine", "ui": None}]
-    assert client.get("/agent/info").json() == {"backend": "stub"}
+    info = client.get("/agent/info").json()
+    assert info["backend"] == "stub" and info["web_search"]["enabled"] is True  # the quarantined web search, on by default
 
 
 def _spawn_argvs(cfg):
@@ -543,3 +547,31 @@ def test_a_process_whose_token_is_about_to_expire_is_restarted_with_resume(fake_
     assert len(_tokens_seen(fake_cfg)) == 2 and len(set(_tokens_seen(fake_cfg))) == 2
     argv = [json.loads(line) for line in Path(__import__("os").environ["FAKE_ARGV_LOG"]).read_text().splitlines()]
     assert "--session-id" in argv[0] and "--resume" in argv[1]
+
+
+def test_web_search_reaches_finance_mcp_and_a_tainted_session_is_resumed_tainted(fake_cfg):
+    """The MCP config turns web_research on; once the agent called it, the finance-mcp process of a resumed session
+    starts with FINANCE_MCP_WEB_TAINTED=1 so the writes keep waiting for the user after a restart."""
+    backend = ClaudeCodeBackend(fake_cfg)
+
+    def mcp_env(session):
+        return json.loads((fake_cfg.home / f"mcp-{session.claude_session_id}.json").read_text())["mcpServers"]["finance"]["env"]
+
+    async def scenario():
+        await collect(backend, "s1", "alice", "ciao")
+        session = backend._sessions["s1"]
+        env = mcp_env(session)
+        assert env["FINANCE_WEB_SEARCH"] == "1" and "FINANCE_MCP_WEB_TAINTED" not in env and session.web_tainted is False
+        events = await collect(backend, "s1", "alice", "cerca la spesa media")
+        assert {"type": "status", "tool": "web_research"} in events and session.web_tainted is True
+        await backend._stop(session)  # idle reaping or the process cap: the conversation resumes in a new process
+        await collect(backend, "s1", "alice", "e ora?")
+        assert mcp_env(session)["FINANCE_MCP_WEB_TAINTED"] == "1"
+        await backend.aclose()
+        # off: the tool is not served to the agent at all
+        off = ClaudeCodeBackend(ClaudeConfig(**{**fake_cfg.__dict__, "web_search": False}))
+        await collect(off, "s9", "alice", "ciao")
+        assert "FINANCE_WEB_SEARCH" not in mcp_env(off._sessions["s9"])
+        await off.aclose()
+
+    run(scenario())

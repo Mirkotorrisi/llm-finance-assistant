@@ -402,3 +402,82 @@ def test_the_test_suite_cannot_reach_a_real_llm():
     assert client.name == "claude"
     with pytest.raises(LLMError, match="Cannot start"):
         run(client.structured("s", "u", Items))
+
+
+# --------------------------------------------------------------------------- web research (quarantined call)
+
+
+def test_anthropic_research_is_one_isolated_call_with_a_capped_search_tool_and_cited_sources(monkeypatch):
+    monkeypatch.delenv("FINANCE_WEB_SEARCH_MODEL", raising=False)
+    cite = type("C", (), {"type": "web_search_result_location", "url": "https://www.istat.it/x", "title": "ISTAT"})
+    found = type("F", (), {"type": "web_search_result", "url": "https://other.example/", "title": "Other"})
+    blocks = [
+        type("S", (), {"type": "server_tool_use", "name": "web_search"}),
+        type("R", (), {"type": "web_search_tool_result", "content": [found]}),
+        type("T", (), {"type": "text", "text": "Circa 2.700 euro ", "citations": [cite]}),
+        type("T", (), {"type": "text", "text": "al mese.", "citations": None}),
+    ]
+    messages = _FakeMessages(content=blocks)
+    result = run(_anthropic_with(messages).research("be brief", "spesa media", max_searches=2, max_tokens=800))
+    assert result.answer == "Circa 2.700 euro al mese."
+    assert [s.url for s in result.sources] == ["https://www.istat.it/x"]  # cited pages win over merely found ones
+    kw = messages.kwargs
+    assert kw["model"] == "claude-haiku-5-5" and kw["max_tokens"] == 800 and kw["system"] == "be brief"
+    assert kw["tools"] == [{"type": "web_search_20260209", "name": "web_search", "max_uses": 2, "user_location": {"type": "approximate", "country": "IT"}}]
+    assert kw["messages"] == [{"role": "user", "content": "spesa media"}]
+    # without citations the pages the searches returned are the sources; an allowlist reaches the tool
+    messages = _FakeMessages(content=[type("R", (), {"type": "web_search_tool_result", "content": [found]}), type("T", (), {"type": "text", "text": "x", "citations": []})])
+    result = run(_anthropic_with(messages).research("s", "q", max_searches=1, max_tokens=10, allowed_domains=["istat.it"]))
+    assert [s.url for s in result.sources] == ["https://other.example/"] and messages.kwargs["tools"][0]["allowed_domains"] == ["istat.it"]
+    with pytest.raises(LLMError, match="refusal"):
+        run(_anthropic_with(_FakeMessages(content=[], stop_reason="refusal")).research("s", "q", max_searches=1, max_tokens=10))
+
+
+def test_claude_research_allows_only_websearch_and_reads_the_schema(fake_claude, monkeypatch):
+    bin_, records = fake_claude
+    monkeypatch.setenv("FAKE_STRUCTURED", '{"answer": "Circa 2.700 euro.", "sources": [{"title": "ISTAT", "url": "https://www.istat.it/x"}]}')
+    monkeypatch.delenv("FINANCE_WEB_SEARCH_MODEL", raising=False)
+    result = run(ClaudeClient(bin=bin_, model="sonnet").research("be brief", "spesa media", max_searches=2, max_tokens=800))
+    assert result.answer == "Circa 2.700 euro." and result.sources[0].url == "https://www.istat.it/x"
+    argv = records()[0]["argv"]
+    assert argv[argv.index("--tools") + 1] == "WebSearch" and argv[argv.index("--allowedTools") + 1] == "WebSearch"
+    assert argv[argv.index("--system-prompt") + 1] == "be brief"
+    assert argv[argv.index("--model") + 1] == "haiku"  # a small model, whatever the batch model is
+    assert "properties" in json.loads(argv[argv.index("--json-schema") + 1])
+    assert "--bare" not in argv and "--no-session-persistence" in argv
+    # a provider that does not implement research says so instead of pretending
+    from src.llm.base import LLMClient
+
+    class Stub(LLMClient):
+        name = "stub"
+
+        async def structured(self, *a, **k):
+            raise NotImplementedError
+
+        async def web_search(self, *a, **k):
+            raise NotImplementedError
+
+    with pytest.raises(LLMError, match="not supported"):
+        run(Stub().research("s", "q", max_searches=1, max_tokens=1))
+
+
+def test_openai_research_uses_the_hosted_search_and_url_citations():
+    class _Responses:
+        def __init__(self):
+            self.kwargs = None
+
+        async def create(self, **kwargs):
+            self.kwargs = kwargs
+            note = type("N", (), {"type": "url_citation", "url": "https://www.istat.it/x", "title": "ISTAT"})
+            part = type("P", (), {"annotations": [note]})
+            item = type("I", (), {"content": [part]})
+            return type("R", (), {"output_text": "Circa 2.700 euro.", "output": [item]})
+
+    responses = _Responses()
+    client = OpenAIClient(model="m")
+    client._client = type("X", (), {"responses": responses})
+    result = run(client.research("be brief", "spesa media", max_searches=2, max_tokens=800))
+    assert result.answer == "Circa 2.700 euro." and result.sources[0].url == "https://www.istat.it/x"
+    kw = responses.kwargs
+    assert kw["instructions"] == "be brief" and kw["input"] == "spesa media" and kw["max_output_tokens"] == 800
+    assert kw["tools"] == [{"type": "web_search_preview"}]

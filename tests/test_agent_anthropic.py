@@ -365,3 +365,51 @@ def test_the_factory_builds_it_and_info_describes_it(monkeypatch):
 def test_defaults():
     cfg = AnthropicConfig()
     assert cfg.model == "claude-opus-5-5" and cfg.effort == "medium" and cfg.max_tokens == 16000
+
+
+# ----------------------------------------------------------------------------- web research taint
+
+
+def test_after_web_research_every_write_is_asked_as_a_confirmation(monkeypatch):
+    """The backend tells finance-mcp the session is tainted once web_research answered: from then on call_tool gets
+    confirm_all=True (every write becomes a card), for the rest of the conversation."""
+    seen = []
+
+    async def fake_call_tool(api, name, args, **kwargs):
+        seen.append((name, kwargs.get("confirm_all"), kwargs.get("web")))
+        return {"answer": "x", "sources": []} if name == "web_research" else {"ok": True}
+
+    monkeypatch.setattr(mod, "call_tool", fake_call_tool)
+    client = FakeAnthropic(
+        reply(tool_use("add_transaction", {"amount": -1, "category": "c", "description": "d"}, "t1")),
+        reply(tool_use("web_research", {"question": "spesa media famiglie"}, "t2")),
+        reply(tool_use("add_transaction", {"amount": -2, "category": "c", "description": "d"}, "t3")),
+        reply(text_block("fatto")),
+        reply(tool_use("list_accounts", {}, "t4")),  # next turn: still tainted
+        reply(text_block("ok")),
+    )
+    b = backend(client)
+    run(collect(b))
+    run(collect(b, "e ora?"))
+    assert seen == [
+        ("add_transaction", False, True),
+        ("web_research", False, True),
+        ("add_transaction", True, True),
+        ("list_accounts", True, True),
+    ]
+
+
+def test_web_search_off_hides_the_tool_and_tells_finance_mcp(monkeypatch):
+    seen = []
+
+    async def fake_call_tool(api, name, args, **kwargs):
+        seen.append(kwargs.get("web"))
+        return {"ok": True}
+
+    monkeypatch.setattr(mod, "call_tool", fake_call_tool)
+    client = FakeAnthropic(reply(tool_use("list_accounts", {}, "t1")), reply(text_block("ok")))
+    run(collect(backend(client, web_search=False)))
+    assert "web_research" not in [t["name"] for t in client.requests[0]["tools"]] and seen == [False]
+    client = FakeAnthropic(reply(text_block("ok")))
+    run(collect(backend(client, web_search=True)))
+    assert "web_research" in [t["name"] for t in client.requests[0]["tools"]]
