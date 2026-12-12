@@ -1,0 +1,49 @@
+# Dependabot — default dello stack personale (skill /dependabot, ~/.claude/skills/dependabot).
+# Ogni lunedì mattina controlla le dipendenze e apre le PR: minor e patch raggruppati in una PR
+# per ecosistema, i major una PR ciascuno. Le PR vengono mergiate dal workflow
+# .github/workflows/dependabot-auto-merge.yml quando i check sono verdi.
+# Rigenera con: python3 -I ~/.claude/skills/dependabot/scripts/dependabot_init.py --force
+version: 2
+updates:
+  - package-ecosystem: "uv"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "08:00"
+      timezone: "Europe/Rome"
+    open-pull-requests-limit: 10
+    groups:
+      minor-and-patch:
+        update-types: ["minor", "patch"]
+    commit-message:
+      prefix: "chore(deps)"
+    labels: ["dependencies"]
+  - package-ecosystem: "docker"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "08:00"
+      timezone: "Europe/Rome"
+    open-pull-requests-limit: 10
+    groups:
+      minor-and-patch:
+        update-types: ["minor", "patch"]
+    commit-message:
+      prefix: "chore(deps)"
+    labels: ["dependencies"]
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "08:00"
+      timezone: "Europe/Rome"
+    open-pull-requests-limit: 10
+    groups:
+      actions:
+        patterns: ["*"]
+    commit-message:
+      prefix: "chore(deps)"
+    labels: ["dependencies"]
