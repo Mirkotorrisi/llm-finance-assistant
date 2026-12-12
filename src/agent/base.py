@@ -6,7 +6,7 @@ the legacy OpenAI graph, ...) can be swapped with ``FINANCE_BACKEND``.
 
 Event shapes (all dicts, ``type`` discriminates):
 
-    {"type": "status", "tool": "list_transactions"}      a tool call started
+    {"type": "status", "tool": "list_transactions"}      a tool call started (render_component too: a card is being written)
     {"type": "text_delta", "text": "..."}                incremental assistant text
     {"type": "ui_component", "component": {...}}         a UIPlanComponent to render
     {"type": "done", "text": "...", "ui": {...} | None}  turn finished; ui = {"text", "components"}

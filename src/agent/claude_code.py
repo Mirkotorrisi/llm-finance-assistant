@@ -177,9 +177,9 @@ class TurnParser:
             if itype == "content_block_start":
                 block = inner.get("content_block") or {}
                 if block.get("type") == "tool_use":
-                    name = block.get("name", "")
-                    if name != RENDER_TOOL:
-                        out.append(status(name.removeprefix(TOOL_PREFIX)))
+                    # render_component included: a card's JSON can take the model half a minute to write, and the
+                    # chat must show it is still working
+                    out.append(status(block.get("name", "").removeprefix(TOOL_PREFIX)))
                 elif block.get("type") == "text" and self.text_parts:
                     # a new text block after tool calls: keep paragraphs apart
                     self.text_parts.append("\n\n")
@@ -352,10 +352,11 @@ class ClaudeSession:
         return self.proc is not None and self.proc.returncode is None
 
     async def kill(self) -> None:
+        # everything synchronous first: a cancelled caller (the browser closed the stream) still gets a clean
+        # directory and no orphan task, whatever happens at the await
         proc, self.proc = self.proc, None
         if proc is not None and proc.returncode is None:
             proc.kill()
-            await proc.wait()
         if self._stderr_task:
             self._stderr_task.cancel()
             self._stderr_task = None
@@ -363,6 +364,8 @@ class ClaudeSession:
             (self.cfg.home / f"mcp-{self.claude_session_id}.json").unlink(missing_ok=True)
         except OSError:
             pass
+        if proc is not None and proc.returncode is None:
+            await proc.wait()
 
     async def turn(self, message: str) -> AsyncIterator[Event]:
         async with self.lock:
@@ -418,8 +421,9 @@ class ClaudeSession:
             finally:
                 self.last_used = time.monotonic()
                 if not finished:
-                    # abandoned or failed mid-turn: stale events would poison the next turn
-                    await self.kill()
+                    # abandoned or failed mid-turn: stale events would poison the next turn. Shielded: when the
+                    # client went away this task is being cancelled, and the kill must finish anyway.
+                    await asyncio.shield(self.kill())
 
 
 MAX_REMEMBERED_SESSIONS = 50

@@ -55,7 +55,8 @@ class _TurnRecord:
     def see(self, event: dict) -> None:
         kind = event.get("type")
         if kind == "status":
-            self.tools.append(event.get("tool"))
+            if event.get("tool") != "render_component":  # cards are recorded as components, not as tool calls
+                self.tools.append(event.get("tool"))
         elif kind == "text_delta":
             self.text += event.get("text") or ""
         elif kind == "ui_component":
@@ -99,8 +100,9 @@ async def chat_stream(request: StreamChatRequest, identity: Identity = Depends(c
                 record.see(event)
                 yield _sse(event)
         except asyncio.CancelledError:
-            if record.worth_keeping:  # the client went away mid-answer: keep what was said so far
-                asyncio.ensure_future(history.record(sid, uid, wid, "assistant", record.text, record.components, record.tools, "interrupted"))
+            # the client went away mid-answer: keep what was said so far, and in any case the fact that the turn
+            # was cut (a question with no answer at all looked like a hang when reopened)
+            asyncio.ensure_future(history.record(sid, uid, wid, "assistant", record.text, record.components, record.tools, "interrupted", backend.name))
             raise
         except Exception as e:
             logger.error("chat/stream failed: %s", e, exc_info=True)

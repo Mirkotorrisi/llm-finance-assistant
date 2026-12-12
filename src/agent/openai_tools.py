@@ -218,8 +218,7 @@ class OpenAIToolsBackend(AgentBackend):
                 return
 
             for c in ordered:
-                if c["name"] != RENDER_TOOL:
-                    yield status(c["name"])
+                yield status(c["name"])  # render_component too: the chat shows a card is being prepared
                 try:
                     args = json.loads(c["arguments"] or "{}")
                     if not isinstance(args, dict):

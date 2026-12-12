@@ -125,12 +125,13 @@ def test_a_tool_call_is_run_and_its_result_goes_back_to_the_model(tools):
     assert second[-1] == {"role": "tool", "tool_call_id": "c1", "content": '{"total": 120.5}'}
 
 
-def test_render_component_becomes_a_ui_event_and_not_a_status(tools):
+def test_render_component_is_announced_then_becomes_a_ui_event(tools):
     args = {"type": "SpendingPie", "title": "Spese", "action": {"service": "financialSummary", "method": "getSpendingDistribution", "params": {}}}
     client = FakeOpenAI(call(0, "render_component", args), text("Ecco."))
     events = run(collect(backend(client)))
-    assert types(events) == ["ui_component", "text_delta", "done"]
-    comp = events[0]["component"]
+    assert types(events) == ["status", "ui_component", "text_delta", "done"]  # the status: a card is being written
+    assert events[0]["tool"] == "render_component"
+    comp = events[1]["component"]
     assert comp["type"] == "SpendingPie" and comp["order"] == 0 and comp["action"]["service"] == "financialSummary"
     assert events[-1]["ui"] == {"text": "", "components": [comp]}
 

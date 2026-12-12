@@ -242,8 +242,7 @@ class AnthropicBackend(AgentBackend):
             results: list[dict[str, Any]] = []
             for use in tool_uses:
                 name, use_id, args = str(use.get("name")), str(use.get("id")), use.get("input")
-                if name != RENDER_TOOL:
-                    yield status(name)
+                yield status(name)  # render_component too: the chat shows a card is being prepared
                 if not isinstance(args, dict):
                     results.append(_tool_result(use_id, "Error: invalid arguments: must be a JSON object", is_error=True))
                     continue

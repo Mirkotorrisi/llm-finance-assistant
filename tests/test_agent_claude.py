@@ -467,6 +467,13 @@ def test_a_component_the_registry_rejected_is_not_shown():
     assert [c["type"] for c in final[-1]["ui"]["components"]] == ["SummaryCards"]
 
 
+def test_a_card_being_written_is_announced_like_any_tool():
+    """A card's JSON can take the model half a minute: the chat must see something is happening."""
+    parser = TurnParser()
+    start = {"type": "stream_event", "event": {"type": "content_block_start", "content_block": {"type": "tool_use", "name": "mcp__finance__render_component"}}}
+    assert parser.feed(start) == [{"type": "status", "tool": "render_component"}]
+
+
 def test_components_without_a_tool_result_are_still_shown_at_the_end():
     parser = TurnParser()
     parser.feed({"type": "assistant", "message": {"content": [

@@ -1,5 +1,6 @@
 """The chat route records every turn in the history and replays the stored transcript to an agent that lost it."""
 
+import asyncio
 import json
 
 import httpx
@@ -54,7 +55,11 @@ class Recorder(AgentBackend):
         if "fail" in message:
             yield error("kaputt")
             return
+        if "hang" in message:  # a long tool call: the client may give up first
+            yield status("spending_report")
+            await asyncio.Event().wait()
         yield status("spending_report")
+        yield status("render_component")  # a card being written: shown in the chat, not a tool call for the record
         yield text_delta("Hai speso ")
         yield text_delta("300 €.")
         yield ui_component({"type": "SpendingChart", "order": 0})
@@ -130,3 +135,26 @@ def test_history_can_be_switched_off(chat, monkeypatch):
 
 def test_with_transcript_is_the_identity_without_history():
     assert with_transcript([], "ciao") == "ciao"
+
+
+async def test_a_turn_cut_by_the_client_is_recorded_as_interrupted_even_before_any_answer(monkeypatch):
+    """Reopened later, the conversation shows the cut instead of a question with no reply (that looked like a hang)."""
+    api, backend = FakeApi(), Recorder()
+    monkeypatch.setenv("FINANCE_CHAT_HISTORY", "on")
+    monkeypatch.setattr("src.routes.agent_chat.get_backend", lambda: backend)
+    monkeypatch.setattr("src.routes.agent_chat.get_history", api.store)
+    from src.auth import Identity
+    from src.routes.agent_chat import StreamChatRequest, chat_stream
+
+    response = await chat_stream(StreamChatRequest(message="hang on", session_id="s9", user_id="u1"), Identity("u1", "legacy"))
+    body = response.body_iterator
+    assert json.loads((await body.__anext__())[len("data: "):])["type"] == "status"
+    waiting = asyncio.ensure_future(body.__anext__())
+    await asyncio.sleep(0.01)
+    waiting.cancel()  # the browser closed the stream
+    with pytest.raises(asyncio.CancelledError):
+        await waiting
+    await asyncio.sleep(0.05)  # the record is written in the background
+    assert [m["role"] for m in api.messages] == ["user", "assistant"]
+    assert api.messages[-1]["error"] == "interrupted" and api.messages[-1]["content"] == ""
+    assert api.messages[-1]["tools"] == ["spending_report"]

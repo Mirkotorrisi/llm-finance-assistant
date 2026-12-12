@@ -213,12 +213,13 @@ def test_several_tool_calls_in_one_reply_all_get_a_result_in_one_message(tools):
     assert [c[0] for c in tools.calls] == ["get_balance", "list_accounts"]
 
 
-def test_render_component_becomes_a_ui_event_and_not_a_status(tools):
+def test_render_component_is_announced_then_becomes_a_ui_event(tools):
     args = {"type": "SpendingPie", "title": "Spese", "action": {"service": "financialSummary", "method": "getSpendingDistribution", "params": {}}}
     client = FakeAnthropic(reply(tool_use("render_component", args)), reply(text_block("Ecco.")))
     events = run(collect(backend(client)))
-    assert types(events) == ["ui_component", "text_delta", "done"]
-    comp = events[0]["component"]
+    assert types(events) == ["status", "ui_component", "text_delta", "done"]  # the status: a card is being written
+    assert events[0]["tool"] == "render_component"
+    comp = events[1]["component"]
     assert comp["type"] == "SpendingPie" and comp["order"] == 0 and comp["action"]["service"] == "financialSummary"
     assert events[-1]["ui"] == {"text": "", "components": [comp]}
 
